@@ -33,7 +33,7 @@ def main() -> int:
     permissions = Permissions(allow_all if args.yes else terminal, store=permissions_path())
 
     def make_runner(session: Session) -> LLMRunner:
-        return LLMRunner(config, session, tools=default_registry(permissions=permissions))
+        return LLMRunner(config, session, tools=default_registry(permissions=permissions, config=config))
 
     runner = make_runner(ui.choose_session(console, root, args.name))
     ui.banner(console, runner)

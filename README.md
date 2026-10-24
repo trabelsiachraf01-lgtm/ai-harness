@@ -56,6 +56,7 @@ approvals (sandboxes only).
 | `read` | here, no shell | One read-only command: cat, head, tail, grep, rg, ls, find, wc, file, stat, tree, diff |
 | `write` | here, no shell | tee (content in `stdin`), touch, mkdir, cp, mv. Paths must stay in the workspace |
 | `edit` | here, no shell | sed or patch (diff in `stdin`). Paths must stay in the workspace |
+| `read_document` | here | PDF and .docx as text (free, paged). Scanned PDFs: `mode=ocr` via Mistral OCR on OpenRouter, ~$0.002/page, 5 pages per call, its own approval. Paths may be outside the workspace |
 | `fetch_url` | here | Reads a page as text, paged. Refuses non-public addresses |
 | `plan` | here | A checklist the model keeps current; needs no approval |
 | `web_search` | OpenRouter | Server tool, about $0.007 per search. Cannot be gated by approvals |
