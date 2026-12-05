@@ -38,6 +38,10 @@ def permissions_path() -> Path:
     return sessions_dir().parent / "permissions.json"
 
 
+def logs_dir() -> Path:
+    return sessions_dir().parent / "logs"
+
+
 def sessions_dir() -> Path:
     """Global, so you can resume a session from any directory."""
     return Path(os.environ.get("HARNESS_HOME", "~/.ai-harness")).expanduser() / "sessions"

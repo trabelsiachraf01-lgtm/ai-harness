@@ -4,9 +4,9 @@ from dataclasses import replace
 
 from rich.text import Text as RichText
 
-from harness import ui
+from harness import log, ui
 from harness.attachments import AttachmentError, find_images
-from harness.config import LLMConfig, permissions_path, sessions_dir, workspace_root
+from harness.config import LLMConfig, logs_dir, permissions_path, sessions_dir, workspace_root
 from harness.permissions import Permissions, allow_all
 from harness.runner import LLMRunner
 from harness.sessions import Session
@@ -27,6 +27,8 @@ def main() -> int:
         print("OPENROUTER_API_KEY is not set", file=sys.stderr)
         return 1
 
+    log.setup(logs_dir())
+    log.event("start", model=config.model, workspace=str(workspace_root()), approvals=not args.yes)
     root = sessions_dir()
     console = ui.make_console()
     terminal = None if args.yes else ui.TerminalApprover(console)

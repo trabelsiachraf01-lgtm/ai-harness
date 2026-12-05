@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from harness import log
+
 Remember = Literal["once", "session", "always"]
 
 
@@ -56,11 +58,14 @@ class Permissions:
 
     def check(self, request: Request) -> Verdict:
         for key in (request.tool, f"{request.tool}:{request.scope}"):
-            if key in self.session:
-                return Verdict(True, "session")
-            if key in self.always:
-                return Verdict(True, "always")
+            for source, rules in (("session", self.session), ("always", self.always)):
+                if key in rules:
+                    log.event("permission", tool=request.tool, scope=request.scope, allow=True, source=source, rule=key)
+                    return Verdict(True, source)
         decision = self.approver(request)
+        log.event("permission", tool=request.tool, scope=request.scope, allow=decision.allow,
+                  source=decision.remember if decision.allow else "denied", whole_tool=decision.whole_tool,
+                  reason=decision.reason)
         if not decision.allow:
             return Verdict(False, "denied", decision.reason)
         if decision.remember != "once":

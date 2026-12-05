@@ -85,6 +85,18 @@ Each file holds the exact items replayed to the model on the next turn (messages
 calls and outputs), plus a `turn_stats` line per turn with usage, cost, timing, and the search
 queries and sources used.
 
+## Logs
+
+What the harness did, as JSON lines in `~/.ai-harness/logs/harness.log` (rotated at 5 MB, 3 files kept):
+`turn_start`, `request`, `response` (with the provider's response id and usage), `tool_end`, `permission`
+(which rule or answer decided), `turn_end`, and `turn_failed` / `turn_stopped`. Every line carries
+`session_id` and `turn_id`. Long fields are cut at 500 chars and API keys are masked.
+
+```bash
+jq -c 'select(.level != "info")' ~/.ai-harness/logs/harness.log     # what went wrong
+jq -c 'select(.turn_id == "3f2a9c0e1b4d")' ~/.ai-harness/logs/harness.log  # one turn, step by step
+```
+
 ## Settings
 
 All optional, set in `.env` or the environment:
