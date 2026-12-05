@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from harness.attachments import Image
 from harness.config import LLMConfig
-from harness.runner import LLMError, LLMRunner, Text, ToolEnd, ToolUse, _wire
+from harness.runner import MAX_ATTEMPTS, LLMError, LLMRunner, Retry, Text, ToolEnd, ToolUse, _wire
 from harness.sessions import Session
 from harness.tools import Tool, ToolRegistry, web_search_spec
 
@@ -66,12 +66,17 @@ def runner(tmp_path, responses, tools=None, **kw):
 
     def handler(req):
         sent.append(json.loads(req.content))
-        return queue.pop(0) if isinstance(queue[0], httpx.Response) else httpx.Response(200, text=queue.pop(0))
+        item = queue.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item if isinstance(item, httpx.Response) else httpx.Response(200, text=item)
 
     http = httpx.Client(base_url="https://x/api/v1", transport=httpx.MockTransport(handler))
     cfg = LLMConfig(api_key="k", **{k: kw.pop(k) for k in list(kw) if k in LLMConfig.__dataclass_fields__})
     r = LLMRunner(cfg, Session.new(tmp_path), tools=tools if tools is not None else ToolRegistry(), http=http, **kw)
     r.sent = sent
+    r.slept = []
+    r._sleep = r.slept.append
     return r
 
 
@@ -307,3 +312,54 @@ def test_a_missing_file_is_reported_to_the_model_not_a_crash(tmp_path):
     image.path.unlink()
     list(r.chat("again"))
     assert {"type": "input_text", "text": "[image unavailable: a.png]"} in r.sent[1]["input"][0]["content"]
+
+
+# ---- retry ----------------------------------------------------------------------------------
+
+def test_transient_failures_before_any_output_are_retried(tmp_path):
+    r = runner(tmp_path, [httpx.Response(503, text="overloaded"), httpx.ConnectError("refused"), reply("hi")])
+    events = list(r.chat("hello"))
+
+    retries = [e for e in events if isinstance(e, Retry)]
+    assert [e.attempt for e in retries] == [1, 2] and "HTTP 503" in retries[0].reason
+    assert "ConnectError" in retries[1].reason
+    assert len(r.sent) == 3 and len(r.slept) == 2 and all(0 < d <= 2 for d in r.slept)
+    assert [e.text for e in events if isinstance(e, Text)] == ["hi"]
+    assert r.session.turns == 1
+
+
+def test_retry_after_is_honored_and_a_long_one_means_give_up(tmp_path):
+    r = runner(tmp_path, [httpx.Response(429, headers={"Retry-After": "3"}), reply("hi")])
+    list(r.chat("hello"))
+    assert r.slept == [3.0]
+
+    r = runner(tmp_path, [httpx.Response(429, headers={"Retry-After": "600"}, text="rate limited")])
+    with pytest.raises(LLMError, match="HTTP 429"):
+        list(r.chat("hello"))
+    assert len(r.sent) == 1 and r.slept == []
+
+
+def test_client_errors_are_not_retried(tmp_path):
+    r = runner(tmp_path, [httpx.Response(400, text="bad request")])
+    with pytest.raises(LLMError, match="HTTP 400"):
+        list(r.chat("hello"))
+    assert len(r.sent) == 1
+
+
+def test_gives_up_after_max_attempts(tmp_path):
+    r = runner(tmp_path, [httpx.Response(502)] * MAX_ATTEMPTS)
+    with pytest.raises(LLMError, match=f"after {MAX_ATTEMPTS} attempts"):
+        list(r.chat("hello"))
+    assert len(r.sent) == MAX_ATTEMPTS and len(r.slept) == MAX_ATTEMPTS - 1
+    assert r.session.turns == 0
+
+
+def test_no_retry_once_output_has_streamed(tmp_path):
+    cut_off = "".join(f"data: {json.dumps(delta('partial'))}\n\n")  # the stream dies mid-reply
+    r = runner(tmp_path, [cut_off, reply("never sent")])
+    events = []
+    with pytest.raises(LLMError, match="stream ended"):
+        for e in r.chat("hello"):
+            events.append(e)
+    assert [e.text for e in events if isinstance(e, Text)] == ["partial"]
+    assert len(r.sent) == 1 and not any(isinstance(e, Retry) for e in events)

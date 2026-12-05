@@ -37,7 +37,7 @@ from rich.theme import Theme
 
 from harness.attachments import Image
 from harness.permissions import Decision, Permissions, Request
-from harness.runner import LLMError, LLMRunner, Text, ToolEnd, ToolUse
+from harness.runner import MAX_ATTEMPTS, LLMError, LLMRunner, Retry, Text, ToolEnd, ToolUse
 from harness.sessions import Session
 
 # One place to retune the look. Hex colors; Rich downgrades them on 256-color terminals.
@@ -287,6 +287,8 @@ def stream_reply(console: Console, runner: LLMRunner, message: str,
                 view.tool_use(event)
             elif isinstance(event, ToolEnd):
                 view.tool_end(event)
+            elif isinstance(event, Retry):
+                view.waiting(f"{event.reason[:60]} · retry {event.attempt}/{MAX_ATTEMPTS - 1} in {event.delay:.0f}s")
         view.finish()
     except KeyboardInterrupt:
         view.close()
