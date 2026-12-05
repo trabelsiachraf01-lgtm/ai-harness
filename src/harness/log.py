@@ -25,7 +25,7 @@ SECRET = re.compile(r"\b(sk-[A-Za-z0-9_-]{4})[A-Za-z0-9_-]{8,}")
 _logger = logging.getLogger("harness")
 _logger.propagate = False  # never print to the terminal
 _logger.addHandler(logging.NullHandler())  # without a handler, logging prints warnings to stderr
-_context: ContextVar[dict] = ContextVar("log_context", default={})
+_context: ContextVar[dict | None] = ContextVar("log_context", default=None)
 
 
 def setup(directory: Path, level: int = logging.INFO) -> logging.Handler:
@@ -40,7 +40,7 @@ def setup(directory: Path, level: int = logging.INFO) -> logging.Handler:
 
 def bind(**fields) -> None:
     """Fields added to every following event, e.g. session_id and turn_id. None removes a field."""
-    merged = {**_context.get(), **fields}
+    merged = {**(_context.get() or {}), **fields}
     _context.set({k: v for k, v in merged.items() if v is not None})
 
 
@@ -54,7 +54,7 @@ class JsonFormatter(logging.Formatter):
             "ts": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
             "level": record.levelname.lower(),
             "event": record.getMessage(),
-            **_context.get(),
+            **(_context.get() or {}),
             **{k: _clean(v) for k, v in getattr(record, "fields", {}).items()},
         }
         if record.exc_info:
