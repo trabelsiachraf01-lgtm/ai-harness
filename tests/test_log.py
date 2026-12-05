@@ -8,7 +8,7 @@ from harness import log
 from harness.permissions import Decision, Permissions, Request
 from harness.runner import LLMError
 from harness.tools import ToolRegistry
-from tests.test_runner import Echo, call, completed, message, reply, runner, sse
+from tests.test_runner import Echo, call, completed, reply, runner, sse
 
 
 @pytest.fixture
