@@ -1,5 +1,6 @@
 import json
 import logging
+import random
 import time
 import uuid
 from collections.abc import Iterator, Sequence
@@ -18,10 +19,20 @@ from harness.tools import ToolRegistry, default_registry
 
 MAX_LIVE_IMAGES = 4  # images kept attached across turns; ~2k tokens each
 SERVER_SEARCH_ITEMS = {"web_search_call", "openrouter:web_search"}
+# Transient failures worth another try, as long as nothing has streamed yet
+RETRY_STATUS = {408, 429, 500, 502, 503, 504}
+MAX_ATTEMPTS = 4
+MAX_RETRY_DELAY = 30.0  # seconds; a longer Retry-After means "not now", so we give up instead
 
 
 class LLMError(Exception):
     pass
+
+
+class _Transient(LLMError):
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 @dataclass
@@ -43,6 +54,13 @@ class ToolEnd:  # a client tool finished
     ok: bool
     display: str | None = None
     permission: str | None = None
+
+
+@dataclass
+class Retry:  # a model call failed before any output; it is tried again after `delay` seconds
+    attempt: int  # the attempt that failed, 1-based
+    delay: float
+    reason: str
 
 
 @dataclass
@@ -75,13 +93,14 @@ class LLMRunner:
         self.tools = default_registry() if tools is None else tools
         self.max_steps = max_steps
         self.last_stats: dict | None = None
+        self._sleep = time.sleep  # tests replace it
         self._http = http or httpx.Client(
             base_url=config.base_url,
             timeout=config.timeout,
             headers={"Authorization": f"Bearer {config.api_key}", "X-Title": "ai-harness"},
         )
 
-    def chat(self, user_message: str, images: Sequence[Image] = ()) -> Iterator[Text | ToolUse | ToolEnd]:
+    def chat(self, user_message: str, images: Sequence[Image] = ()) -> Iterator[Text | ToolUse | ToolEnd | Retry]:
         """One user message -> model calls and tool calls until the model answers.
 
         `images` are saved as paths on the user message and re-read from disk on every call. Only
@@ -174,8 +193,29 @@ class LLMRunner:
         prompt = f"{self.system_prompt}\n\n{tools}" if tools else self.system_prompt
         return f"{prompt}\nToday's date: {date.today().isoformat()}."
 
-    def _stream(self, instructions: str, items: list[dict]) -> Iterator[Text | ToolUse | _Final]:
-        """One model call over OpenRouter's Responses API (stateless: full history every call)."""
+    def _stream(self, instructions: str, items: list[dict]) -> Iterator[Text | ToolUse | Retry | _Final]:
+        """One model call, retried on transient failures (network, 408/429/5xx) with exponential
+        backoff and jitter, honoring Retry-After. Only while nothing has been yielded: a retry
+        after visible output would duplicate text or a paid search."""
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            started = False
+            try:
+                for event in self._call(instructions, items):
+                    started = True
+                    yield event
+                return
+            except _Transient as e:
+                too_long = e.retry_after is not None and e.retry_after > MAX_RETRY_DELAY
+                if started or attempt == MAX_ATTEMPTS or too_long:
+                    tries = f" (after {attempt} attempts)" if attempt > 1 else ""
+                    raise LLMError(f"{e}{tries}") from e
+                delay = e.retry_after if e.retry_after is not None else random.uniform(0.5, 1.0) * 2 ** (attempt - 1)
+                log.event("retry", level=logging.WARNING, attempt=attempt, delay=round(delay, 2), error=str(e))
+                yield Retry(attempt, delay, str(e))
+                self._sleep(delay)
+
+    def _call(self, instructions: str, items: list[dict]) -> Iterator[Text | ToolUse | _Final]:
+        """One request over OpenRouter's Responses API (stateless: full history every call)."""
         c = self.config
         payload: dict = {"model": c.model, "instructions": instructions, "input": items, "stream": True}
         if specs := self.tools.specs():
@@ -191,7 +231,10 @@ class LLMRunner:
             with self._http.stream("POST", "/responses", json=payload) as r:
                 if r.status_code >= 400:
                     r.read()
-                    raise LLMError(f"HTTP {r.status_code}: {r.text[:500]}")
+                    message = f"HTTP {r.status_code}: {r.text[:500]}"
+                    if r.status_code in RETRY_STATUS:
+                        raise _Transient(message, _retry_after(r.headers.get("retry-after")))
+                    raise LLMError(message)
                 for line in r.iter_lines():
                     if not line.startswith("data: "):  # skip blank lines and keepalive comments
                         continue
@@ -208,9 +251,19 @@ class LLMRunner:
                         return
                     elif kind in ("response.failed", "response.incomplete", "error"):
                         raise LLMError(f"{kind}: {_reason(event)}")
+        except httpx.TransportError as e:  # connect/read timeouts, dropped connections
+            raise _Transient(f"network error: {e!r}") from e
         except httpx.HTTPError as e:
-            raise LLMError(f"network error: {e}") from e
-        raise LLMError("stream ended before the response completed")
+            raise LLMError(f"network error: {e!r}") from e
+        raise _Transient("stream ended before the response completed")
+
+
+def _retry_after(value: str | None) -> float | None:
+    """Retry-After in seconds. The HTTP-date form is rare from APIs and falls back to backoff."""
+    try:
+        return max(0.0, float(value)) if value else None
+    except ValueError:
+        return None
 
 
 def _wire(items: list[dict], budget: int = MAX_LIVE_IMAGES) -> list[dict]:

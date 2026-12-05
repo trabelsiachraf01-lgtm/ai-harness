@@ -27,6 +27,10 @@ Tool activity is shown as it happens, and every reply ends with a stats line:
   [11987 in / 158 out (86 reasoning) · $0.00079 · first token 6.06s · total 6.24s · 25 tok/s · 2 model calls, 0 searches, 1 tool calls]
 ```
 
+A model call that fails before anything has streamed (network error, HTTP 408/429/5xx) is retried up to
+3 times with exponential backoff, honoring `Retry-After` up to 30s; the spinner shows the retry. Once text
+or a search has streamed, a failure is reported instead, so nothing is duplicated.
+
 Commands: `/new`, `/sessions`, `/clear` (reset the model's context and the screen; the transcript stays
 in the file), `/details` (full tool log of the last reply), `/help`, `/exit`. Resuming a session replays
 the whole conversation.
