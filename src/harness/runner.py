@@ -1,5 +1,7 @@
 import json
+import logging
 import time
+import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -7,6 +9,7 @@ from pathlib import Path
 
 import httpx
 
+from harness import log
 from harness.attachments import Image
 from harness.config import LLMConfig
 from harness.prompts import SYSTEM_PROMPT, tools_prompt
@@ -100,6 +103,8 @@ class LLMRunner:
                            "cost": 0.0}}
         start = time.perf_counter()
         first_token: float | None = None
+        log.bind(session_id=self.session.id, turn_id=uuid.uuid4().hex[:12])
+        log.event("turn_start", model=self.config.model, history_items=len(self.session.items), images=len(images))
 
         def save_partial(reason: str) -> None:
             if safe > 1:
@@ -109,9 +114,12 @@ class LLMRunner:
                 self.last_stats = stats
 
         try:
-            for _ in range(self.max_steps):
+            for step in range(1, self.max_steps + 1):
                 response = None
-                for event in self._stream(self._instructions(), _wire([*self.session.items, *turn])):
+                items = _wire([*self.session.items, *turn])
+                log.event("request", step=step, input_items=len(items))
+                t_call = time.perf_counter()
+                for event in self._stream(self._instructions(), items):
                     if isinstance(event, _Final):
                         response = event.response
                         continue
@@ -120,6 +128,8 @@ class LLMRunner:
                     yield event
                 output = response["output"]
                 _tally(stats, response)
+                log.event("response", step=step, response_id=response.get("id"), model=response.get("model"),
+                          usage=response.get("usage"), seconds=round(time.perf_counter() - t_call, 3))
                 turn += [kept for item in output if (kept := _persistable(item))]
 
                 calls = [item for item in output if item["type"] == "function_call"]
@@ -134,22 +144,28 @@ class LLMRunner:
                     seconds = time.perf_counter() - t0
                     yield ToolEnd(call["name"], seconds, len(result.output), result.ok, result.display,
                                   result.permission)
-                    stats["tools"].append({"name": call["name"], "seconds": round(seconds, 3), "ok": result.ok,
-                                           "permission": result.permission,
-                                           "error": None if result.ok else result.output[:300]})
+                    record = {"name": call["name"], "seconds": round(seconds, 3), "ok": result.ok,
+                              "permission": result.permission, "error": None if result.ok else result.output[:300]}
+                    stats["tools"].append(record)
+                    log.event("tool_end", step=step, chars=len(result.output), **record)
                     turn.append({"type": "function_call_output", "call_id": call["call_id"], "output": result.output})
                 safe = len(turn)
             else:
                 save_partial("max_steps")
+                log.event("turn_stopped", level=logging.WARNING, reason="max_steps", steps=stats["steps"])
                 yield Text(f"\n[stopped: reached the limit of {self.max_steps} steps]")
                 return
         except BaseException as e:  # LLMError, Ctrl-C, or the consumer closing the generator
             save_partial(type(e).__name__)
+            log.event("turn_failed", level=logging.ERROR if isinstance(e, LLMError) else logging.WARNING,
+                      reason=type(e).__name__, error=str(e), steps=stats["steps"], saved_partial=safe > 1)
             raise
 
         stats["timing"] = {"ttft": first_token, "total": time.perf_counter() - start}
         self.session.append_turn(turn, stats)
         self.last_stats = stats
+        log.event("turn_end", steps=stats["steps"], usage=stats["usage"], timing=stats["timing"],
+                  tools=len(stats["tools"]), searches=len(stats["searches"]))
 
     def _instructions(self) -> str:
         # Without the date the model writes stale queries ("... 2025 ..."). It changes once a day,
