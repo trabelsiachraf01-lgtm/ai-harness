@@ -21,6 +21,8 @@ ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "TMPDIR")
 SECRET_NAMES = {"id_rsa", "id_ed25519", "id_ecdsa", "credentials", ".netrc", ".npmrc", ".pypirc"}
 SECRET_SUFFIXES = {".pem", ".key", ".p12", ".pfx"}
 FIND_BLOCKED = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
+# rg --pre runs a program on every searched file, which would turn `read` into code execution
+RG_BLOCKED = ("--pre", "--pre-glob")
 # recursive searches must not walk into credential files
 GREP_EXCLUDES = ["--exclude=.env", "--exclude=.env.*", "--exclude=*.pem", "--exclude=*.key", "--exclude-dir=.git"]
 RG_EXCLUDES = ["--glob=!.env", "--glob=!.env.*", "--glob=!*.pem", "--glob=!*.key", "--glob=!.git"]
@@ -100,6 +102,8 @@ class CliTool(Tool):
         """Per-program rules. Returns the index of sed's script argument, which is not a path."""
         if program == "find" and FIND_BLOCKED & set(rest):
             raise ToolError(f"find options {sorted(FIND_BLOCKED & set(rest))} are not allowed")
+        if program == "rg" and any(t.split("=", 1)[0] in RG_BLOCKED for t in rest):
+            raise ToolError("rg --pre and --pre-glob are not allowed: they run a program on each file")
         if program != "sed":
             return None
         if any(t in ("-f", "--file") or t.startswith("--file=") for t in rest):

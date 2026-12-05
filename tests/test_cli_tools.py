@@ -50,6 +50,12 @@ def test_find_cannot_execute_or_delete(work):
         assert not r.ok and "not allowed" in r.output
 
 
+def test_rg_cannot_run_a_preprocessor(work):
+    for command in ["rg --pre sh '' a.py", "rg --pre=sh x a.py", "rg --pre-glob '*.py' --pre cat x ."]:
+        r = run(work, command)
+        assert not r.ok and "--pre" in r.output and "not allowed" in r.output
+
+
 def test_credential_files_are_blocked_even_through_globs_and_recursion(work):
     assert "credential" in run(work, "cat .env").output
     assert "credential" in run(work, "cat ./.env").output
